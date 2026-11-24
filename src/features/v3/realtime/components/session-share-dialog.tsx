@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Radio } from "lucide-react";
 import { useTranslations } from "next-intl";
 
@@ -15,6 +15,10 @@ import {
 } from "@/src/shared/components/ui/dialog";
 
 import { toast } from "@/src/shared/components/ui/sonner";
+import {
+  clearCopyFeedbackTimer,
+  copyTextWithFeedback,
+} from "../lib/copy-feedback";
 
 export interface SessionShareDialogProps {
   open: boolean;
@@ -31,19 +35,29 @@ export function SessionShareDialog({
 }: SessionShareDialogProps) {
   const t = useTranslations("main.session");
   const [copied, setCopied] = useState(false);
+  const isMountedRef = useRef(true);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    return () => {
+      isMountedRef.current = false;
+      clearCopyFeedbackTimer(copyTimeoutRef);
+    };
+  }, []);
 
   const handleCopy = async () => {
     if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      toast.success(t("linkCopied"));
-      setTimeout(() => {
-        setCopied(false);
-      }, 2000);
-    } catch {
-      toast.error(t("failedToCopy"));
-    }
+    await copyTextWithFeedback({
+      text: url,
+      writeText: (value) => navigator.clipboard.writeText(value),
+      isMountedRef,
+      copyTimeoutRef,
+      onCopiedChange: setCopied,
+      onSuccess: () => toast.success(t("linkCopied")),
+      onError: () => toast.error(t("failedToCopy")),
+    });
   };
 
   return (

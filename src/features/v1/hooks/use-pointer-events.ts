@@ -1,14 +1,117 @@
 "use client";
 
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useBoardStore } from "../store/board-store";
 import { generateId } from "../lib/id";
 import { isPointInElement } from "../lib/hit-test";
 import type { Element, Point } from "../types/element.types";
 
-interface DragOffset {
+export interface DragOffset {
   id: string;
   initialElement: Element;
+}
+
+export interface PointerInteractionRefs {
+  isPointerDownRef: { current: boolean };
+  rafIdRef: { current: number | null };
+  pendingPointRef: { current: Point | null };
+  startPointRef: { current: Point | null };
+  freehandPointsRef: { current: Point[] };
+  dragOffsetsRef: { current: DragOffset[] };
+  dragOriginRef: { current: [number, number] | null };
+}
+
+/** Cancels pending pointer rAF, clears active interaction refs, and resumes temporal history */
+export function cleanupPointerInteraction(
+  refs: PointerInteractionRefs,
+  cancelFrame: (id: number) => void = (id) => cancelAnimationFrame(id),
+): void {
+  if (refs.rafIdRef.current !== null) {
+    cancelFrame(refs.rafIdRef.current);
+    refs.rafIdRef.current = null;
+  }
+
+  refs.pendingPointRef.current = null;
+
+  if (refs.isPointerDownRef.current) {
+    useBoardStore.temporal.getState().resume();
+    refs.isPointerDownRef.current = false;
+
+    if (useBoardStore.getState().currentElement !== null) {
+      useBoardStore.getState().setCurrentElement(null);
+    }
+  }
+
+  refs.startPointRef.current = null;
+  refs.freehandPointsRef.current = [];
+  refs.dragOffsetsRef.current = [];
+  refs.dragOriginRef.current = null;
+}
+
+export interface CompletePointerUpOptions {
+  refs: PointerInteractionRefs;
+  processMove: (point: Point) => void;
+  addElement: (element: Element) => void;
+  setCurrentElement: (element: Element | null) => void;
+  cancelFrame?: (id: number) => void;
+  releaseCapture?: () => void;
+}
+
+/** Completes an active pointer interaction, resuming temporal history and clearing refs */
+export function completePointerUp({
+  refs,
+  processMove,
+  addElement,
+  setCurrentElement,
+  cancelFrame = (id) => cancelAnimationFrame(id),
+  releaseCapture,
+}: CompletePointerUpOptions): boolean {
+  if (!refs.isPointerDownRef.current) return false;
+  refs.isPointerDownRef.current = false;
+
+  if (refs.rafIdRef.current !== null) {
+    cancelFrame(refs.rafIdRef.current);
+    refs.rafIdRef.current = null;
+  }
+
+  if (refs.pendingPointRef.current) {
+    processMove(refs.pendingPointRef.current);
+    refs.pendingPointRef.current = null;
+  }
+
+  // Resume history tracking
+  useBoardStore.temporal.getState().resume();
+
+  // Release pointer capture
+  releaseCapture?.();
+
+  const current = useBoardStore.getState().currentElement;
+  if (current) {
+    // Validate minimum size to avoid phantom elements
+    let isValid = true;
+    if (current.type === "rectangle" || current.type === "circle") {
+      isValid = current.width > 2 || current.height > 2;
+    } else if (current.type === "arrow") {
+      const [p1, p2] = current.points;
+      isValid = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 4;
+    } else if (current.type === "freehand") {
+      isValid = current.points.length > 0;
+    } else if (current.type === "straightLine") {
+      const { x1, y1, x2, y2 } = current;
+      isValid = Math.hypot(x2 - x1, y2 - y1) > 2;
+    }
+
+    if (isValid) {
+      addElement(current);
+    }
+    setCurrentElement(null);
+  }
+
+  refs.startPointRef.current = null;
+  refs.freehandPointsRef.current = [];
+  refs.dragOffsetsRef.current = [];
+  refs.dragOriginRef.current = null;
+  return true;
 }
 
 export function usePointerEvents(
@@ -417,60 +520,47 @@ export function usePointerEvents(
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
-      if (!isPointerDownRef.current || activeTool === "text") return;
-      isPointerDownRef.current = false;
-
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-
-      if (pendingPointRef.current) {
-        processPointerMove(pendingPointRef.current);
-        pendingPointRef.current = null;
-      }
-
-      // Resume history tracking
-      useBoardStore.temporal.getState().resume();
-
-      // Release pointer capture
-      try {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-      } catch {
-        // Ignore InvalidPointerId
-      }
-
-      const current = useBoardStore.getState().currentElement;
-      if (current) {
-        // Validate minimum size to avoid phantom elements
-        let isValid = true;
-        if (current.type === "rectangle" || current.type === "circle") {
-          isValid = current.width > 2 || current.height > 2;
-        } else if (current.type === "arrow") {
-          const [p1, p2] = current.points;
-          isValid = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 4;
-        } else if (current.type === "freehand") {
-          isValid = current.points.length > 0;
-        } else if (current.type === "straightLine") {
-          const { x1, y1, x2, y2 } = current;
-          isValid = Math.hypot(x2 - x1, y2 - y1) > 2;
-        }
-
-        if (isValid) {
-          addElement(current);
-        }
-        setCurrentElement(null);
-      }
-
-      startPointRef.current = null;
-      freehandPointsRef.current = [];
-      dragOffsetsRef.current = [];
-      dragOriginRef.current = null;
+      completePointerUp({
+        refs: {
+          isPointerDownRef,
+          rafIdRef,
+          pendingPointRef,
+          startPointRef,
+          freehandPointsRef,
+          dragOffsetsRef,
+          dragOriginRef,
+        },
+        processMove: processPointerMove,
+        addElement,
+        setCurrentElement,
+        releaseCapture: () => {
+          try {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          } catch {
+            // Ignore InvalidPointerId
+          }
+        },
+      });
     },
-    [activeTool, addElement, setCurrentElement, processPointerMove],
+    [addElement, setCurrentElement, processPointerMove],
   );
+
+  // Cancel pending animation frame and resume history on tool switch or unmount
+  useEffect(() => {
+    return () => {
+      cleanupPointerInteraction({
+        isPointerDownRef,
+        rafIdRef,
+        pendingPointRef,
+        startPointRef,
+        freehandPointsRef,
+        dragOffsetsRef,
+        dragOriginRef,
+      });
+    };
+  }, [activeTool]);
 
   return {
     pointerEventsProps: {

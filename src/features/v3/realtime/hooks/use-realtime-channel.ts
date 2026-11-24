@@ -36,26 +36,54 @@ export function useRealtimeChannel(
     useState<RealtimeChannel | null>(null);
 
   // Channel kept in ref to avoid re-renders and stale closures
+  const isMountedRef = useRef(true);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const presenceListenersRef = useRef(new Set<PresenceListener>());
   const broadcastListenersRef = useRef(
     new Map<BroadcastEvent, Set<BroadcastListener>>(),
   );
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    const presenceListeners = presenceListenersRef.current;
+    const broadcastListeners = broadcastListenersRef.current;
+
+    return () => {
+      isMountedRef.current = false;
+      presenceListeners.clear();
+      broadcastListeners.clear();
+    };
+  }, []);
+
+  const teardownChannel = useCallback((channel: RealtimeChannel) => {
+    if (channelRef.current === channel) {
+      channelRef.current = null;
+    }
+
+    void channel
+      .unsubscribe()
+      .catch(() => {})
+      .finally(() => {
+        void getSupabaseBrowserClient().removeChannel(channel);
+      });
+  }, []);
+
   const disconnect = useCallback(() => {
     const channel = channelRef.current;
     if (!channel) return;
 
-    void getSupabaseBrowserClient().removeChannel(channel);
-    channelRef.current = null;
-    setChannelInstance(null);
-    setStatus("CLOSED");
-  }, []);
+    teardownChannel(channel);
+    if (isMountedRef.current) {
+      setChannelInstance(null);
+      setStatus("CLOSED");
+    }
+  }, [teardownChannel]);
 
   useEffect(() => {
     // Skip if running during SSR or if boardId is missing
     if (typeof window === "undefined" || !boardId || !participantId || !enabled) return;
 
+    let isEffectActive = true;
     const supabase = getSupabaseBrowserClient();
 
     const channel = supabase.channel(`board:${boardId}`, {
@@ -70,6 +98,7 @@ export function useRealtimeChannel(
     });
 
     const dispatchPresence = () => {
+      if (!isEffectActive) return;
       const state = channel.presenceState() as PresenceState;
       for (const listener of presenceListenersRef.current) {
         listener(state);
@@ -95,6 +124,7 @@ export function useRealtimeChannel(
         "broadcast",
         { event },
         ({ payload }: { payload: unknown }) => {
+          if (!isEffectActive) return;
           for (const listener of broadcastListenersRef.current.get(event) ??
             []) {
             listener(payload);
@@ -106,6 +136,7 @@ export function useRealtimeChannel(
     channelRef.current = channel;
     channel.subscribe(
       (channelStatus: REALTIME_SUBSCRIBE_STATES, err?: Error) => {
+        if (!isEffectActive || !isMountedRef.current) return;
         setStatus(channelStatus);
 
         if (err) {
@@ -116,9 +147,16 @@ export function useRealtimeChannel(
     setChannelInstance(channel);
 
     return () => {
-      disconnect();
+      isEffectActive = false;
+      if (channelRef.current === channel) {
+        teardownChannel(channel);
+      }
+      if (isMountedRef.current) {
+        setChannelInstance(null);
+        setStatus("CLOSED");
+      }
     };
-  }, [boardId, enabled, participantId, disconnect]);
+  }, [boardId, enabled, participantId, teardownChannel]);
 
   const registerPresenceListener = useCallback((listener: PresenceListener) => {
     presenceListenersRef.current.add(listener);

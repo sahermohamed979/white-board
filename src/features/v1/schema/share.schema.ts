@@ -1,5 +1,17 @@
 import { z } from "zod";
 
+import { isSafeImageUrl, MAX_IMAGE_SRC_LENGTH } from "@/src/lib/security";
+
+export { isSafeImageUrl };
+
+export const safeImageSrcSchema = z
+  .string()
+  .min(1)
+  .max(MAX_IMAGE_SRC_LENGTH)
+  .refine(isSafeImageUrl, {
+    message: "Invalid image source: only HTTPS URLs and base64 PNG/JPEG/WEBP data URIs are allowed",
+  });
+
 const pointSchema = z.tuple([z.number(), z.number(), z.number()]);
 const baseElementSchema = z.object({ id: z.string().min(1) });
 
@@ -62,7 +74,7 @@ export const elementSchema = z.discriminatedUnion("type", [
     y: z.number(),
     width: z.number(),
     height: z.number(),
-    src: z.string().min(1),
+    src: safeImageSrcSchema,
   }),
 ]);
 

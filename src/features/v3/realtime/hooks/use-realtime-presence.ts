@@ -37,6 +37,153 @@ export function getParticipantColor(id: string): string {
   return PARTICIPANT_COLORS[index];
 }
 
+/** Prunes departed participant keys from the remote cursor map */
+export function pruneRemoteCursorMap(
+  current: Record<string, CursorPosition | null>,
+  activeParticipantIds: Record<string, unknown>,
+): Record<string, CursorPosition | null> {
+  const currentKeys = Object.keys(current);
+  if (currentKeys.length === 0) return current;
+
+  let changed = false;
+  const next: Record<string, CursorPosition | null> = {};
+
+  for (const key of currentKeys) {
+    if (Object.prototype.hasOwnProperty.call(activeParticipantIds, key)) {
+      Object.defineProperty(next, key, {
+        value: current[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } else {
+      changed = true;
+    }
+  }
+
+  return changed ? next : current;
+}
+
+/** Validates incoming presence payloads and preserves special keys without prototype mutation */
+export function buildValidPresenceMap(
+  state: PresenceState,
+): Record<string, ParticipantPresence[]> {
+  const validPresenceMap: Record<string, ParticipantPresence[]> = {};
+
+  for (const [key, presences] of Object.entries(state)) {
+    if (!Array.isArray(presences)) continue;
+    const validPresences: ParticipantPresence[] = [];
+
+    for (const presence of presences) {
+      const parsed = participantPresenceSchema.safeParse(presence);
+      if (!parsed.success) {
+        console.error(
+          "[Sketchly Presence] Invalid presence payload:",
+          parsed.error,
+        );
+        continue;
+      }
+
+      validPresences.push(parsed.data);
+    }
+
+    if (validPresences.length > 0) {
+      Object.defineProperty(validPresenceMap, key, {
+        value: validPresences,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+
+  return validPresenceMap;
+}
+
+export interface FlushPresenceCursorOptions {
+  channel: Pick<RealtimeChannel, "send"> | null;
+  enabled: boolean;
+  isSubscribed: boolean;
+  boardId: string;
+  participantId: string;
+  now: number;
+  rafIdRef: { current: number | null };
+  latestCursorRef: { current: CursorPosition | null };
+  lastBroadcastCursorRef: { current: CursorPosition | null };
+  lastBroadcastTimeRef: { current: number };
+  scheduleFrame: (callback: () => void) => number;
+  onScheduleNextFrame: () => void;
+}
+
+/** Flushes a queued presence cursor frame and ensures rafIdRef is reset on early exit or completion */
+export function flushPresenceCursorFrame({
+  channel,
+  enabled,
+  isSubscribed,
+  boardId,
+  participantId,
+  now,
+  rafIdRef,
+  latestCursorRef,
+  lastBroadcastCursorRef,
+  lastBroadcastTimeRef,
+  scheduleFrame,
+  onScheduleNextFrame,
+}: FlushPresenceCursorOptions): boolean {
+  if (!channel || !enabled || !isSubscribed) {
+    rafIdRef.current = null;
+    return false;
+  }
+
+  // Throttle to ~35ms (~28 updates/sec)
+  if (now - lastBroadcastTimeRef.current < 35) {
+    rafIdRef.current = scheduleFrame(onScheduleNextFrame);
+    return false;
+  }
+
+  const latest = latestCursorRef.current;
+  const last = lastBroadcastCursorRef.current;
+
+  const hasChanged =
+    (latest === null && last !== null) ||
+    (latest !== null && last === null) ||
+    (latest !== null &&
+      last !== null &&
+      (latest.x !== last.x || latest.y !== last.y));
+
+  if (hasChanged) {
+    const payload: CursorMovePayload = {
+      participantId,
+      boardId,
+      timestamp: Date.now(),
+      cursor: latest,
+    };
+
+    lastBroadcastCursorRef.current = latest;
+    lastBroadcastTimeRef.current = now;
+
+    void channel.send({
+      type: "broadcast",
+      event: "cursor:move",
+      payload,
+    });
+  }
+
+  rafIdRef.current = null;
+  return hasChanged;
+}
+
+/** Cancels any pending presence cursor animation frame and clears the handle */
+export function cancelScheduledCursorFrame(
+  rafIdRef: { current: number | null },
+  cancelFrame: (id: number) => void = (id) => cancelAnimationFrame(id),
+): void {
+  if (rafIdRef.current !== null) {
+    cancelFrame(rafIdRef.current);
+    rafIdRef.current = null;
+  }
+}
+
 interface UseRealtimePresenceOptions {
   channel: RealtimeChannel | null;
   boardId: string;
@@ -104,25 +251,12 @@ export function useRealtimePresence({
     if (!channel || !enabled) return;
 
     const unregisterPresenceListener = registerPresenceListener((state) => {
-      const validPresenceMap: Record<string, ParticipantPresence[]> = {};
-
-      for (const [key, presences] of Object.entries(state)) {
-        const validPresences: ParticipantPresence[] = [];
-
-        for (const presence of presences) {
-          const parsed = participantPresenceSchema.safeParse(presence);
-          if (!parsed.success) {
-            console.error("[Sketchly Presence] Invalid presence payload:", parsed.error);
-            continue;
-          }
-
-          validPresences.push(parsed.data);
-        }
-
-        if (validPresences.length > 0) validPresenceMap[key] = validPresences;
-      }
+      const validPresenceMap = buildValidPresenceMap(state);
 
       setPresenceMap(validPresenceMap);
+      setRemoteCursorMap((current) =>
+        pruneRemoteCursorMap(current, validPresenceMap),
+      );
     });
 
     return () => {
@@ -141,46 +275,20 @@ export function useRealtimePresence({
 
   // 2. Throttled cursor broadcasting using requestAnimationFrame (~25-30 fps)
   const flushCursorUpdate = useCallback(() => {
-    if (!channel || !enabled || !isSubscribed) return;
-
-    const now = performance.now();
-    // Throttle to ~35ms (~28 updates/sec)
-    if (now - lastBroadcastTimeRef.current < 35) {
-      rafIdRef.current = requestAnimationFrame(() =>
-        flushCursorUpdateRef.current(),
-      );
-      return;
-    }
-
-    const latest = latestCursorRef.current;
-    const last = lastBroadcastCursorRef.current;
-
-    const hasChanged =
-      (latest === null && last !== null) ||
-      (latest !== null && last === null) ||
-      (latest !== null &&
-        last !== null &&
-        (latest.x !== last.x || latest.y !== last.y));
-
-    if (hasChanged) {
-      const payload: CursorMovePayload = {
-        participantId,
-        boardId,
-        timestamp: Date.now(),
-        cursor: latest,
-      };
-
-      lastBroadcastCursorRef.current = latest;
-      lastBroadcastTimeRef.current = now;
-
-      void channel.send({
-        type: "broadcast",
-        event: "cursor:move",
-        payload,
-      });
-    }
-
-    rafIdRef.current = null;
+    flushPresenceCursorFrame({
+      channel,
+      enabled,
+      isSubscribed,
+      boardId,
+      participantId,
+      now: performance.now(),
+      rafIdRef,
+      latestCursorRef,
+      lastBroadcastCursorRef,
+      lastBroadcastTimeRef,
+      scheduleFrame: (callback) => requestAnimationFrame(callback),
+      onScheduleNextFrame: () => flushCursorUpdateRef.current(),
+    });
   }, [boardId, channel, enabled, isSubscribed, participantId]);
 
   useEffect(() => {
@@ -228,9 +336,7 @@ export function useRealtimePresence({
   // Cleanup rAF on unmount
   useEffect(() => {
     return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-      }
+      cancelScheduledCursorFrame(rafIdRef);
     };
   }, []);
 
@@ -241,9 +347,15 @@ export function useRealtimePresence({
       if (key !== participantId && presences && presences.length > 0) {
         // Use the latest presence entry
         const presence = presences[presences.length - 1];
+        const remoteCursor = Object.prototype.hasOwnProperty.call(
+          remoteCursorMap,
+          presence.participantId,
+        )
+          ? remoteCursorMap[presence.participantId]
+          : undefined;
         list.push({
           ...presence,
-          cursor: remoteCursorMap[presence.participantId] ?? presence.cursor,
+          cursor: remoteCursor ?? presence.cursor,
         });
       }
     }

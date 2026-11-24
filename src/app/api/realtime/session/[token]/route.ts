@@ -187,7 +187,7 @@ export async function GET(
  * `POST /api/realtime/session/end` deletes this row and its snapshot.
  */
 export async function PATCH(
-  request: Request,
+  request: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse<ApiResponse<{ saved: boolean }>>> {
   const { token } = await params;
@@ -216,11 +216,46 @@ export async function PATCH(
     return errorResponse("Session service is not configured", 500);
   }
 
+  // SEC-03: Enforce owner authorization on PATCH to prevent unauthorized session wiping
+  const { data: session, error: sessionFetchError } = await supabase
+    .from("realtime_sessions")
+    .select("id, active, expires_at")
+    .eq("join_token", parsedToken.data)
+    .maybeSingle();
+
+  if (sessionFetchError) {
+    console.error("Session lookup error:", sessionFetchError);
+    return errorResponse("Unable to verify session", 500);
+  }
+
+  if (!session) {
+    return errorResponse("Session not found", 404);
+  }
+
+  if (!session.active) {
+    return errorResponse("This session has ended", 410);
+  }
+
+  const expiresAt = Date.parse(session.expires_at);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    return errorResponse("This session has expired", 410);
+  }
+
+  const ownerCapability =
+    request.cookies.get(getOwnerCapabilityCookieName(session.id))?.value ??
+    request.cookies.get(OWNER_CAPABILITY_COOKIE)?.value ??
+    request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
+    request.headers.get("x-owner-capability");
+
+  if (!isOwnerCapabilityValid(ownerCapability ?? undefined, session.id)) {
+    return errorResponse("Only the session owner can update session data", 403);
+  }
+
   const now = new Date().toISOString();
   const { data: updatedSession, error } = await supabase
     .from("realtime_sessions")
     .update({ board_data: parsedBody.data.board })
-    .eq("join_token", parsedToken.data)
+    .eq("id", session.id)
     .eq("active", true)
     .gt("expires_at", now)
     .select("id")

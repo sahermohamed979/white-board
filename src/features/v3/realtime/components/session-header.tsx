@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Copy, Check, Users, Power } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/src/shared/components/ui/button";
@@ -9,6 +9,10 @@ import type { ParticipantPresence } from "../types/realtime-collaboration.types"
 import { ParticipantList } from "./participant-list";
 import { EndSessionDialog } from "./end-session-dialog";
 import { toast } from "@/src/shared/components/ui/sonner";
+import {
+  clearCopyFeedbackTimer,
+  copyTextWithFeedback,
+} from "../lib/copy-feedback";
 
 export interface SessionHeaderProps {
   channelStatus: string;
@@ -43,17 +47,30 @@ export function SessionHeader({
   const [showEndDialog, setShowEndDialog] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const isMountedRef = useRef(true);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    return () => {
+      isMountedRef.current = false;
+      clearCopyFeedbackTimer(copyTimeoutRef);
+    };
+  }, []);
+
   const handleCopyLink = async () => {
     if (typeof window === "undefined" || !joinToken) return;
     const url = `${window.location.origin}/${locale}/session/${joinToken}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      toast.success(t("linkCopied"));
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      toast.error(t("failedToCopy"));
-    }
+    await copyTextWithFeedback({
+      text: url,
+      writeText: (value) => navigator.clipboard.writeText(value),
+      isMountedRef,
+      copyTimeoutRef,
+      onCopiedChange: setCopied,
+      onSuccess: () => toast.success(t("linkCopied")),
+      onError: () => toast.error(t("failedToCopy")),
+    });
   };
 
   const isConnected = channelStatus === "SUBSCRIBED";

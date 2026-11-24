@@ -10,6 +10,7 @@ import {
   getDiamondSvgPaths,
   getStraightLineSvgPaths,
 } from "../lib/shapes";
+import { isSafeImageUrl } from "@/src/lib/security";
 
 interface ElementRendererProps {
   element: Element;
@@ -180,6 +181,10 @@ function BaseElementRenderer({ element }: ElementRendererProps) {
       );
     }
     case "image": {
+      if (!isSafeImageUrl(element.src)) {
+        return null;
+      }
+
       return (
         <image
           href={element.src}

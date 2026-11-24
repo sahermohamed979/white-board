@@ -23,6 +23,8 @@ export function createOwnerCapability(sessionId: string): string | null {
   return signature ? `${sessionId}.${signature}` : null;
 }
 
+const HEX_SHA256_REGEX = /^[0-9a-f]{64}$/i;
+
 export function isOwnerCapabilityValid(
   capability: string | undefined,
   sessionId: string,
@@ -39,13 +41,18 @@ export function isOwnerCapabilityValid(
   if (
     capabilitySessionId !== sessionId ||
     !expectedSignature ||
-    providedSignature.length !== expectedSignature.length
+    !HEX_SHA256_REGEX.test(providedSignature) ||
+    !HEX_SHA256_REGEX.test(expectedSignature)
   ) {
     return false;
   }
 
-  return timingSafeEqual(
-    Buffer.from(providedSignature),
-    Buffer.from(expectedSignature),
-  );
+  const providedBuffer = Buffer.from(providedSignature, "hex");
+  const expectedBuffer = Buffer.from(expectedSignature, "hex");
+
+  if (providedBuffer.length !== expectedBuffer.length) {
+    return false;
+  }
+
+  return timingSafeEqual(providedBuffer, expectedBuffer);
 }

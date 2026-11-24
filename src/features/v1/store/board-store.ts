@@ -111,6 +111,15 @@ export const useBoardStore = create<BoardStore>()(
           state.selectedIds = [];
         }),
 
+      resetBoard: () => {
+        set((state) => {
+          state.elements = [];
+          state.currentElement = null;
+          state.selectedIds = [];
+        });
+        useBoardStore.temporal.getState().clear();
+      },
+
       setStrokeColor: (color) =>
         set((state) => {
           state.strokeColor = color;

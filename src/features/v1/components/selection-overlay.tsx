@@ -1,10 +1,10 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useBoardStore } from "../store/board-store";
 import { getBoundingBox } from "../lib/bounding-box";
 
-type ResizeState = {
+export type ResizeState = {
   id: string;
   handle: number;
   startX: number;
@@ -14,6 +14,30 @@ type ResizeState = {
   startWidth: number;
   startHeight: number;
 };
+
+export interface SelectionResizeRefs {
+  resizeRef: { current: ResizeState | null };
+  rafIdRef: { current: number | null };
+  pendingEventRef: { current: { clientX: number; clientY: number } | null };
+}
+
+/** Cancels pending resize rAF, clears drag refs, and resumes temporal history */
+export function cleanupSelectionResize(
+  refs: SelectionResizeRefs,
+  cancelFrame: (id: number) => void = (id) => cancelAnimationFrame(id),
+): void {
+  if (refs.rafIdRef.current !== null) {
+    cancelFrame(refs.rafIdRef.current);
+    refs.rafIdRef.current = null;
+  }
+
+  refs.pendingEventRef.current = null;
+
+  if (refs.resizeRef.current !== null) {
+    useBoardStore.temporal.getState().resume();
+    refs.resizeRef.current = null;
+  }
+}
 
 export function SelectionOverlay({
   getScale = () => 1,
@@ -40,6 +64,20 @@ export function SelectionOverlay({
   const pendingEventRef = useRef<{ clientX: number; clientY: number } | null>(
     null,
   );
+
+  // Cleanup pending resize animation frame and resume history if tool switches or selection clears
+  useEffect(() => {
+    if (activeTool !== "select" || selectedIds.length === 0) {
+      cleanupSelectionResize({ resizeRef, rafIdRef, pendingEventRef });
+    }
+  }, [activeTool, selectedIds.length]);
+
+  // Cleanup pending resize animation frame and resume history on unmount
+  useEffect(() => {
+    return () => {
+      cleanupSelectionResize({ resizeRef, rafIdRef, pendingEventRef });
+    };
+  }, []);
 
   if (activeTool !== "select" || selectedIds.length === 0) return null;
 

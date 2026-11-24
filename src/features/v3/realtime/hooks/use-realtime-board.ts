@@ -34,6 +34,8 @@ interface UseRealtimeBoardOptions {
   boardId: string;
   sessionId: string;
   participantId: string;
+  token?: string;
+  verifySessionStatus?: (sessionId: string) => Promise<boolean>;
   onSessionEnded?: () => void;
   enabled?: boolean;
 }
@@ -44,13 +46,23 @@ export function useRealtimeBoard({
   boardId,
   sessionId,
   participantId,
+  token,
+  verifySessionStatus,
   onSessionEnded,
   enabled = true,
 }: UseRealtimeBoardOptions) {
   const [remoteDrawingElements, setRemoteDrawingElements] = useState<Element[]>([]);
+  const isMountedRef = useRef(true);
   // Bounded set for duplicate operation protection
   const processedOperationIdsRef = useRef<Set<string>>(new Set());
   const operationHistoryRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Flag to avoid infinite loops: remote operations must NOT be rebroadcast as local
   const isApplyingRemoteRef = useRef(false);
@@ -331,8 +343,8 @@ export function useRealtimeBoard({
       }
     };
 
-    // --- SESSION END ---
-    const handleSessionEnd = (payload: unknown) => {
+    // --- SESSION END (SEC-05: Safeguard against unauthorized broadcasts) ---
+    const handleSessionEnd = async (payload: unknown) => {
       const parsed = sessionEndEventSchema.safeParse(payload);
       if (!parsed.success) {
         console.error(
@@ -343,6 +355,39 @@ export function useRealtimeBoard({
       }
 
       if (parsed.data.sessionId !== sessionId) return;
+
+      // Verify authoritative session termination on server before ending session
+      if (verifySessionStatus) {
+        try {
+          const isEnded = await verifySessionStatus(sessionId);
+          if (!isEnded) {
+            console.warn(
+              "[Sketchly Realtime] Ignoring unverified session:end broadcast for session:",
+              sessionId,
+            );
+            return;
+          }
+        } catch (error) {
+          console.error("[Sketchly Realtime] Error verifying session end status:", error);
+          return;
+        }
+      } else if (token) {
+        try {
+          const res = await fetch(
+            `/api/realtime/session/${encodeURIComponent(token)}?participantId=${encodeURIComponent(participantId)}&name=verify`,
+          );
+          // If session is still active (res.ok / 200), the broadcast is spoofed/unauthorized
+          if (res.ok) {
+            console.warn(
+              "[Sketchly Realtime] Ignoring unauthorized session:end broadcast; server session is still active.",
+            );
+            return;
+          }
+        } catch (error) {
+          console.error("[Sketchly Realtime] Error verifying session status with server:", error);
+          return;
+        }
+      }
 
       onSessionEnded?.();
     };
@@ -388,6 +433,11 @@ export function useRealtimeBoard({
 
     return () => {
       for (const unregister of unregisterListeners) unregister();
+      if (isMountedRef.current) {
+        setRemoteDrawingElements((current) =>
+          current.length > 0 ? [] : current,
+        );
+      }
     };
   }, [
     channel,
@@ -400,6 +450,9 @@ export function useRealtimeBoard({
     markOperationProcessed,
     isValidEventContext,
     sessionId,
+    participantId,
+    token,
+    verifySessionStatus,
     registerBroadcastListener,
   ]);
 
@@ -495,6 +548,6 @@ export function useRealtimeBoard({
     broadcastDrawingEnd,
     broadcastEndSession,
     loadInitialSnapshot,
-    remoteDrawingElements,
+    remoteDrawingElements: channel && enabled ? remoteDrawingElements : [],
   };
 }

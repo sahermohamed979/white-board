@@ -136,6 +136,7 @@ export function SessionScreen({ token }: { token: string }) {
     boardId,
     sessionId,
     participantId,
+    token,
     onSessionEnded: () => setSessionEnded(true),
     enabled: Boolean(channel) && !sessionEnded,
   });
@@ -207,6 +208,13 @@ export function SessionScreen({ token }: { token: string }) {
     loadInitialSnapshot(boardSnapshot.elements);
   }, [boardSnapshot, loadInitialSnapshot]);
 
+  // Reset shared board state and undo/redo history on session unmount
+  useEffect(() => {
+    return () => {
+      useBoardStore.getState().resetBoard();
+    };
+  }, []);
+
   // Stream the in-progress local drawing at a bounded frame rate.
   useEffect(() => {
     let lastElementId: string | null = null;
@@ -252,9 +260,9 @@ export function SessionScreen({ token }: { token: string }) {
     };
   }, [broadcastDrawingEnd, broadcastDrawingStream]);
 
-  // 9. Persist the session-only snapshot without affecting Broadcast operations.
+  // 9. Persist the session-only snapshot without affecting Broadcast operations (owner only).
   useEffect(() => {
-    if (!sessionData || sessionEnded) return;
+    if (!sessionData || !sessionData.isOwner || sessionEnded) return;
 
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = useBoardStore.subscribe((state) => {

@@ -40,6 +40,7 @@ export interface BoardStore {
   ) => void;
   deleteElements: (ids: string[]) => void;
   clearBoard: () => void;
+  resetBoard: () => void;
   setStrokeColor: (color: string) => void;
   setFillColor: (color: string) => void;
   setStrokeWidth: (width: number) => void;
