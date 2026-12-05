@@ -8,6 +8,7 @@
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS_v4-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)
 ![Zustand](https://img.shields.io/badge/Zustand%205-4338CA?style=for-the-badge&logo=redux&logoColor=white)
 ![Supabase](https://img.shields.io/badge/Supabase%20Realtime-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)
+![CI](https://github.com/sahermohamed979/white-board/actions/workflows/ci.yml/badge.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)
 
 **A high-performance, local-first interactive whiteboard built with modern web technologies.**  
